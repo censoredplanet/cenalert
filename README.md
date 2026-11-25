@@ -45,6 +45,7 @@ repository. Each country needs a `<CC>.json` parameter file. Updates use these
 parameters; tuning is a separate operation.
 
 - [Build, tune, and run daily updates](rust-detector/README.md)
+- [Collect hourly samples and configure cron](rust-detector/README.md#hourly-collection)
 - [Frontend development and API filters](dashboard/README.md)
 
 The API exposes raw anomaly intervals and matching label metadata. The daily

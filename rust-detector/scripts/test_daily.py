@@ -2,14 +2,67 @@ import fcntl
 import json
 import logging
 import os
+import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import patch, Mock
 
 import test_snapshot
 from run_daily import arguments, normalize_series, run, stitch
 from lib.google_trends_utils import get_multi_timeline
+from collect_samples import arguments as collection_arguments, collect
+
+
+class CollectionTests(unittest.TestCase):
+    def test_archive_and_duplicate_hour(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / "key"
+            key.write_text("test-key")
+            args = collection_arguments(["--countries", "GA", "SN", "--api-key-file", str(key),
+                                         "--output-root", str(root / "samples")])
+            response = {"lines": [{"term": "vpn", "points": [{"date": "2026-11-24", "value": 0}]}]}
+            service = Mock()
+            service.getGraph.return_value.execute.return_value = response
+            now = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+            with patch("googleapiclient.discovery.build", return_value=service):
+                self.assertEqual(collect(args, now), 0)
+                self.assertEqual(collect(args, now), 0)
+            self.assertEqual(service.getGraph.call_count, 4)
+            self.assertEqual(service.getGraph.call_args.kwargs["terms"], ["vpn"])
+            batch = args.output_root / "2026-11-24/1200"
+            self.assertEqual(json.loads((batch / "GA/daily.json").read_text()), response)
+            manifest = json.loads((batch / "collection.json").read_text())
+            self.assertEqual(manifest["start_months"], {"daily": "2026-04", "coarse": "2011-01"})
+            self.assertEqual(manifest["status"], "complete")
+
+    def test_partial_failure_preserves_other_responses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = collection_arguments(["--countries", "GA", "--output-root", directory])
+            service = Mock()
+            response = {"lines": [{"term": "vpn", "points": [{"date": "2026-11-23", "value": 4}]}]}
+            service.getGraph.return_value.execute.side_effect = [RuntimeError("secret-url"), response]
+            with patch.dict(os.environ, GOOGLE_TRENDS_API_KEY="secret-key"), \
+                 patch("googleapiclient.discovery.build", return_value=service):
+                self.assertEqual(collect(args, datetime(2026, 11, 24, tzinfo=timezone.utc)), 1)
+            manifest = Path(directory) / "2026-11-24/0000/collection.json"
+            self.assertEqual(json.loads(manifest.read_text())["status"], "partial")
+            self.assertNotIn("secret", manifest.read_text())
+            self.assertTrue((manifest.parent / "GA/coarse.json").exists())
+
+    def test_plan_and_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = collection_arguments(["--countries", "GA", "--output-root", directory, "--plan"])
+            self.assertEqual(collect(args), 0)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+            args.plan = False
+            with (Path(directory) / ".collect.lock").open("a") as lock, \
+                 patch.dict(os.environ, GOOGLE_TRENDS_API_KEY="test-key"), \
+                 patch("googleapiclient.discovery.build") as build:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(collect(args), 1)
+                build.assert_not_called()
 
 
 class DailyTests(unittest.TestCase):

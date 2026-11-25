@@ -16,6 +16,33 @@ python3 -m venv .venv-runtime
 `target/release/cenalert-detector --help` lists the detection, tuning, selection,
 filtering, cross-country grouping, and series reconstruction commands.
 
+## Hourly collection
+
+Use the Python environment above; collection does not require a Rust build.
+From this directory, run locally or on the server with external key/data paths:
+
+```sh
+.venv-runtime/bin/python scripts/collect_samples.py \
+  --countries-file ../deploy/countries.txt \
+  --api-key-file /private/path/trends-key.txt \
+  --output-root /absolute/path/to/samples
+```
+
+Add `--plan` to check configuration without requests. A successful run exits 0
+and writes `"status": "complete"` in `YYYY-MM-DD/HH00/collection.json` (UTC).
+Each country has raw `daily.json` and `coarse.json` responses: plain `vpn` over
+the latest eight months and since 2011, respectively (142 requests for 71
+countries, before retries). Raw responses include the incomplete current day.
+Hourly JSON aggregation is not yet connected to daily publication.
+
+For deployment, first verify a manual run, then edit the absolute paths in
+[`deploy/collection.crontab`](../deploy/collection.crontab) and add its entry
+using `crontab -e`, preserving existing jobs. The cron user needs a readable
+key file (`chmod 600`) and writable data/log directories; create those before
+scheduling. Check that a new complete manifest appears the following hour.
+Failed requests are recorded in the manifest and cause a nonzero exit;
+concurrent runs are rejected and existing hourly batches are not overwritten.
+
 ## Daily updates
 
 Prepare a labels JSON array and one saved parameter JSON file per country
@@ -40,13 +67,17 @@ For parameters selected with a fixed normalization cutoff, also pass
 `--reference-end YYYY-MM-DD` on every update and include that history in the
 input. Otherwise normalization uses the full series maximum.
 
-To collect from Google Trends, replace `--series-directory` with `--download`
-and supply a key file. Initial collection starts in January 2011 unless
-`--start-month YYYY-MM` is given. Collection uses 45 samples per country.
+For ongoing collection, use the [hourly collector](#hourly-collection).
+To download and publish in a single manual run, use `--download` and a key file
+instead of `--series-directory`. Collection starts in January 2011 unless
+`--start-month YYYY-MM` is given. `--sample-count` controls the number of
+requests per country and window (default: 45, also used for archived batches).
+These requests run back-to-back, not at hourly intervals.
 
 ```sh
 .venv-runtime/bin/python scripts/run_daily.py \
   --download --api-key-file /private/path/trends-key.txt \
+  --sample-count 1 \
   --parameters-directory /absolute/path/to/parameters \
   --labels /absolute/path/to/labels.json \
   --countries RU ID \
