@@ -43,6 +43,29 @@ scheduling. Check that a new complete manifest appears the following hour.
 Failed requests are recorded in the manifest and cause a nonzero exit;
 concurrent runs are rejected and existing hourly batches are not overwritten.
 
+## Trending Now collection
+
+This separate archive provides local news/search context; it does not change
+VPN collection, detections, or alerts. Install the optional browser dependency:
+
+```sh
+.venv-runtime/bin/python -m pip install playwright==1.56.0
+.venv-runtime/bin/python -m playwright install chromium
+# Linux system libraries: .venv-runtime/bin/python -m playwright install-deps chromium
+.venv-runtime/bin/python scripts/collect_trending.py \
+  --countries IN PK GB --output-root /absolute/path/to/trending-now
+```
+
+Omit `--countries` to collect the 57 monitored countries listed in
+[`deploy/trending-countries.json`](../deploy/trending-countries.json), based on
+[GoogleTrendArchive's location list](https://huggingface.co/datasets/aurman/GoogleTrendArchive/blob/main/Trends_LocationList.csv)
+(CC BY 4.0). The collector uses the public CSV export, as in their
+[collection code](https://github.com/aurman21/googletrendarchive), with no API key.
+It saves the original six fields (trend, volume bucket, start/end, related queries,
+Explore link) and a collection manifest under `YYYY-MM-DD/`, using UTC.
+Successful exports are skipped on rerun; failed countries can be retried.
+Run once before enabling the daily entry in `deploy/collection.crontab`.
+
 ## Daily updates
 
 Prepare a labels JSON array and one saved parameter JSON file per country

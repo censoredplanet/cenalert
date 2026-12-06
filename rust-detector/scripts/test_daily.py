@@ -12,9 +12,24 @@ import test_snapshot
 from run_daily import arguments, normalize_series, run, stitch
 from lib.google_trends_utils import get_multi_timeline
 from collect_samples import arguments as collection_arguments, collect
+from collect_trending import validate_csv
 
 
 class CollectionTests(unittest.TestCase):
+    def test_trending_export_schema_and_country(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "IN.csv"
+            header = "Trends,Search volume,Started,Ended,Trend breakdown,Explore link\n"
+            path.write_text(header + "vpn,100+,2026-12-05,,vpn,https://trends.google.com/trends/explore?geo=IN\n")
+            self.assertEqual(validate_csv(path, "IN"), 1)
+            with self.assertRaises(ValueError):
+                validate_csv(path, "PK")
+            path.write_text(header)
+            self.assertEqual(validate_csv(path, "IN"), 0)
+            path.write_text("error\n")
+            with self.assertRaises(ValueError):
+                validate_csv(path, "IN")
+
     def test_archive_and_duplicate_hour(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

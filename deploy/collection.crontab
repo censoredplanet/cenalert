@@ -1,3 +1,6 @@
 # Install in the collection user's crontab after adjusting absolute paths.
 # Run once manually first. Keep the existing crontab entries when installing.
 5 * * * * /opt/cenalert/rust-detector/.venv-runtime/bin/python /opt/cenalert/rust-detector/scripts/collect_samples.py --countries-file /opt/cenalert/deploy/countries.txt --api-key-file /etc/cenalert/trends-key.txt --output-root /var/lib/cenalert/samples >> /var/log/cenalert/collection.log 2>&1
+
+# Trending Now: past 24 hours, once daily (in the server's timezone).
+15 8 * * * /opt/cenalert/rust-detector/.venv-runtime/bin/python /opt/cenalert/rust-detector/scripts/collect_trending.py --output-root /var/lib/cenalert/trending-now >> /var/log/cenalert/trending-now.log 2>&1
