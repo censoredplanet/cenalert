@@ -27,7 +27,9 @@ pub struct SlidingWindow {
     sorted_values: Vec<f64>,
     interarrivals: VecDeque<usize>,
     last_arrival: Option<usize>,
-    moments: Option<(f64, f64)>,
+    moments: Option<(f64, f64)>, // mean and sum of squared deviations (M2)
+    moment_updates: usize,
+    interarrival_sum: usize,
 }
 
 impl SlidingWindow {
@@ -40,6 +42,8 @@ impl SlidingWindow {
             interarrivals: VecDeque::with_capacity(capacity),
             last_arrival: None,
             moments: None,
+            moment_updates: 0,
+            interarrival_sum: 0,
         }
     }
 
@@ -69,6 +73,8 @@ impl SlidingWindow {
         self.interarrivals.clear();
         self.last_arrival = None;
         self.moments = None;
+        self.moment_updates = 0;
+        self.interarrival_sum = 0;
     }
 
     pub fn insert(&mut self, value: f64, timestamp: usize) {
@@ -83,6 +89,25 @@ impl SlidingWindow {
         let interarrival = self
             .last_arrival
             .map_or(self.capacity, |last_arrival| timestamp - last_arrival);
+        if let Some((mut average, mut m2)) = self.moments {
+            let mut count = self.values.len();
+            if count == self.capacity {
+                let removed = self.values[0];
+                count -= 1;
+                if count == 0 {
+                    average = 0.0;
+                    m2 = 0.0;
+                } else {
+                    let next_average = average - (removed - average) / count as f64;
+                    m2 -= (removed - average) * (removed - next_average);
+                    average = next_average;
+                }
+            }
+            let delta = value - average;
+            average += delta / (count + 1) as f64;
+            m2 += delta * (value - average);
+            self.moments = Some((average, m2));
+        }
         self.values.push_back(value);
         let sorted_position = self
             .sorted_values
@@ -90,6 +115,7 @@ impl SlidingWindow {
             .unwrap_or_else(|position| position);
         self.sorted_values.insert(sorted_position, value);
         self.interarrivals.push_back(interarrival);
+        self.interarrival_sum += interarrival;
         self.last_arrival = Some(timestamp);
 
         if self.values.len() > self.capacity {
@@ -101,9 +127,16 @@ impl SlidingWindow {
             self.sorted_values.remove(sorted_position);
         }
         if self.interarrivals.len() > self.capacity {
-            self.interarrivals.pop_front();
+            self.interarrival_sum -= self.interarrivals.pop_front().unwrap();
         }
-        self.moments = None;
+        self.moment_updates += 1;
+        // Bound removal roundoff; retain the original computation on flat windows.
+        if self.moment_updates >= self.capacity
+            || self.moments.is_some_and(|(_, m2)| m2 < 0.0)
+            || self.sorted_values.first() == self.sorted_values.last()
+        {
+            self.moments = None;
+        }
     }
 
     pub fn values(&self) -> Vec<f64> {
@@ -144,7 +177,7 @@ impl SlidingWindow {
             return f64::NAN;
         };
         let pending = timestamp.saturating_sub(last_arrival);
-        let total = self.interarrivals.iter().sum::<usize>() + pending;
+        let total = self.interarrival_sum + pending;
         total as f64 / (self.interarrivals.len() + 1) as f64
     }
 
@@ -208,10 +241,14 @@ impl SlidingWindow {
     }
 
     fn moments(&mut self) -> (f64, f64) {
-        *self.moments.get_or_insert_with(|| {
+        if self.moments.is_none() {
             let values = self.values.make_contiguous();
-            (mean(values), population_std(values))
-        })
+            let std = population_std(values);
+            self.moments = Some((mean(values), std * std * values.len() as f64));
+            self.moment_updates = 0;
+        }
+        let (average, m2) = self.moments.unwrap();
+        (average, (m2 / self.values.len() as f64).sqrt())
     }
 
     fn rebuild_sorted_values(&mut self) {
@@ -224,6 +261,36 @@ impl SlidingWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rolling_moments_match_recomputed_statistics() {
+        for capacity in [1, 2, 30, 60, 365] {
+            let mut window = SlidingWindow::new(capacity);
+            for timestamp in 1..=4000 {
+                let value = 10.0 + ((timestamp * 7919 % 997) as f64) / 100.0;
+                window.insert(value, timestamp * 2);
+                if timestamp % 101 == 0 {
+                    window.scale(0.75);
+                }
+                if timestamp % 173 == 0 {
+                    window.winsorize_upper_five_percent();
+                }
+                let values = window.values();
+                assert!((window.mean() - mean(&values)).abs() < 1e-10);
+                assert!((window.std() - population_std(&values)).abs() < 1e-10);
+                assert_eq!(
+                    window.interarrival_sum,
+                    window.interarrivals.iter().sum::<usize>()
+                );
+            }
+            window.clear();
+            for timestamp in 1..=capacity * 3 {
+                window.insert(7.0, timestamp);
+                assert_eq!(window.mean(), 7.0);
+                assert_eq!(window.std(), 0.0);
+            }
+        }
+    }
 
     #[test]
     fn retains_non_zero_values_and_reconstructs_zero_filled_series() {
