@@ -120,12 +120,12 @@ export function createDetailOpener(deps) {
           </div>`,
         );
       } else {
-        detailSection.append(html`
-          <div class="empty">
+        detailSection.append(
+          html`<div class="empty">
             <strong>No events in this date range.</strong>
             Choose a longer range to see earlier events.
-          </div>
-        `);
+          </div>`,
+        );
       }
       return;
     }

@@ -1534,11 +1534,17 @@ body {
   border: none;
 }
 
+/* Messages in a panel line up with its heading. In the chart panel the
+   body already has side padding, so they only need it top and bottom. */
 .cp-panel .empty {
   margin: 0;
-  padding: 1.5rem 0;
+  padding: 1.5rem;
   border: none;
   border-radius: 0;
+}
+
+.cp-panel-body .empty {
+  padding: 1.5rem 0;
 }
 
 .detail-view.cp-panel {
@@ -1693,10 +1699,6 @@ body {
 /* The date buttons line up with the country title's cap height */
 .cp-page-head .cp-controls {
   padding-top: 0.35rem;
-}
-
-.cp-panel > .empty {
-  padding: 1.5rem;
 }
 
 /* Impact score: present, but quieter than the level */
