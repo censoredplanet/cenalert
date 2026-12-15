@@ -1,6 +1,30 @@
 import { downloadLinks } from './data-download.js';
 import { exportChartPng } from './chart-export.js';
 
+// Title case: capitalise important words, keep short words lowercase unless
+// they open or close the title. Only first letters change, so names such as
+// "WhatsApp" or "VPN" are left as they are.
+const SMALL_WORDS = new Set(
+  'a an and as at but by for from in into nor of on onto or over per the to up via vs with'.split(
+    ' ',
+  ),
+);
+export function titleCase(text) {
+  if (!text) return text;
+  const words = String(text).split(' ');
+  return words
+    .map((word, i) => {
+      const bare = word.replace(/^[^\p{L}]+/u, '').toLowerCase();
+      const edge = i === 0 || i === words.length - 1;
+      if (!edge && SMALL_WORDS.has(bare)) return word;
+      return word
+        .split('-')
+        .map((part) => part.replace(/\p{L}/u, (c) => c.toUpperCase()))
+        .join('-');
+    })
+    .join(' ');
+}
+
 export function createDetailOpener(deps) {
   const {
     html,
@@ -16,6 +40,28 @@ export function createDetailOpener(deps) {
     endDate,
     logoUrl,
   } = deps;
+
+  // Bring a card into view inside the event list only. scrollIntoView would
+  // also scroll the page, and several of those at once can leave the page
+  // somewhere unexpected (Firefox, long lists).
+  function revealInList(card, { center = false, smooth = false } = {}) {
+    const box = card?.closest('.events-scroller');
+    if (!box) return;
+    const c = card.getBoundingClientRect();
+    const b = box.getBoundingClientRect();
+    let top = box.scrollTop;
+    let left = box.scrollLeft;
+    if (center) {
+      top += c.top - b.top - (b.height - c.height) / 2;
+      left += c.left - b.left - 16;
+    } else {
+      if (c.top < b.top) top += c.top - b.top - 8;
+      else if (c.bottom > b.bottom) top += c.bottom - b.bottom + 8;
+      if (c.left < b.left) left += c.left - b.left - 16;
+      else if (c.right > b.right) left += c.right - b.right + 16;
+    }
+    box.scrollTo({ top, left, behavior: smooth ? 'smooth' : 'auto' });
+  }
 
   function updateEventUrl(selectedEvent) {
     const params = new URLSearchParams(window.location.search);
@@ -40,68 +86,44 @@ export function createDetailOpener(deps) {
   }
 
   function renderDetail(code, name, countryEvents, countryHasAnyEvents) {
-    function twemojiFlagCode(code) {
-      return [...code.toUpperCase()]
-        .map((c) => (c.codePointAt(0) - 0x41 + 0x1f1e6).toString(16))
-        .join('-');
-    }
-
-    const flag = html`
-      <img
-        src="https://cdnjs.cloudflare.com/ajax/libs/twemoji/14.0.2/svg/${twemojiFlagCode(
-          code,
-        )}.svg"
-      />
-    `;
-
     const rangeStart = d3.min(countryEvents, (d) => d.date);
     const rangeEnd = d3.max(countryEvents, (d) => d.date);
     detailSection.innerHTML = '';
-    const fmtYMDdots = d3.utcFormat('%Y.%m.%d');
+    const fmtHeadShort = d3.utcFormat('%b %-d');
+    const fmtHeadLong = d3.utcFormat('%b %-d, %Y');
     const dateRangeLabel =
       rangeStart && rangeEnd
-        ? `${fmtYMDdots(rangeStart)} - ${fmtYMDdots(rangeEnd)}`
+        ? rangeStart.getUTCFullYear() === rangeEnd.getUTCFullYear()
+          ? `${fmtHeadShort(rangeStart)} – ${fmtHeadLong(rangeEnd)}`
+          : `${fmtHeadLong(rangeStart)} – ${fmtHeadLong(rangeEnd)}`
         : '';
-    const heading = html`<h2 class="detail-title">
-      <span class="flag">${flag}</span>
-      <span class="country-name">Events in ${name}</span>
-      ${dateRangeLabel
-        ? html`<span class="date-range">(${dateRangeLabel})</span>`
-        : ''}
-    </h2>`;
-    const legend = html`
-      <div class="top-legend-wrap">
-        <div class="legend-desc">
-          <strong>Impact Score:</strong> Scores the severity of an event based
-          on how high and how long VPN searches surged, helping prioritize
-          investigations.
-        </div>
-        <div class="legend-scale-container">
-          <span class="legend-label">Low</span>
-          <div class="legend-circles">
-            <div class="circle c-low" title="Low Impact"></div>
-            <div class="circle c-mod" title="Moderate Impact"></div>
-            <div class="circle c-high" title="High Impact"></div>
-            <div class="circle c-sev" title="Severe Impact"></div>
-          </div>
-          <span class="legend-label">Severe</span>
-        </div>
+    const detailHeader = html`<header class="cp-panel-head">
+      <div>
+        <h2>Detected Events</h2>
+        ${dateRangeLabel
+          ? html`<p class="cp-panel-sub">
+              ${countryEvents.length}
+              ${countryEvents.length === 1 ? 'event' : 'events'},
+              ${dateRangeLabel}
+            </p>`
+          : ''}
       </div>
-    `;
-
-    const detailHeader = html`<div class="detail-header-container">
-      ${heading}${legend}
-    </div>`;
+    </header>`;
 
     detailSection.append(detailHeader);
     if (!countryEvents.length) {
       if (!countryHasAnyEvents) {
-        detailSection.append(html`<div class="empty">No events.</div>`);
+        detailSection.append(
+          html`<div class="empty">
+            <strong>No events detected for ${name}.</strong>
+            CenAlert hasn't found a surge in VPN searches here yet.
+          </div>`,
+        );
       } else {
         detailSection.append(html`
           <div class="empty">
-            No events within the selected time range. Try expanding the date
-            range or changing filters.
+            <strong>No events in this date range.</strong>
+            Choose a longer range to see earlier events.
           </div>
         `);
       }
@@ -111,11 +133,10 @@ export function createDetailOpener(deps) {
       <div class="left-col">
         <div class="events-scroller"></div>
       </div>
-      <div class="center-col">
-        <div class="graph-wrap"></div>
-      </div>
-      <div class="right-col">
-        <div class="summary-wrap"></div>
+      <div class="main-col">
+        <div class="center-col">
+          <div class="graph-wrap"></div>
+        </div>
       </div>
     </div>`;
 
@@ -123,18 +144,14 @@ export function createDetailOpener(deps) {
 
     const scroller = container.querySelector('.events-scroller');
     const graphWrap = container.querySelector('.graph-wrap');
-    const summaryWrap = container.querySelector('.summary-wrap');
 
-    // Graph (center column)
-    const rightTitle = html`<h3 class="right-title">Rate over time</h3>`;
-    const rightBody = html`<div class="right-body"></div>`;
-    graphWrap.append(rightTitle, rightBody);
-
-    // Summary (right column)
-    const summaryTitle = html`<h3 class="summary-title">Event Summary</h3>`;
-    const summaryBody = html`<div id="summary-body" class="summary-body">
-      Select an event to see details.
+    // Event card (center column): header, chart, details, downloads.
+    const eventHead = html`<div class="event-head">
+      <h3 class="event-head-title">Rate over time</h3>
     </div>`;
+    const rightBody = html`<div class="right-body"></div>`;
+    const eventDetails = html`<div class="event-details"></div>`;
+    let storyObserver = null;
 
     const cleanEvents = countryEvents.map((d) => ({
       country: name,
@@ -145,248 +162,339 @@ export function createDetailOpener(deps) {
       impact: d.title,
     }));
 
-    const footer = downloadLinks(
+    const eventsJson = downloadLinks(
       cleanEvents,
       'cp-cenalert',
       'events',
       name,
       rangeStart,
       rangeEnd,
-    );
+    ).querySelector('a');
+    eventsJson.textContent = 'Download all events (JSON)';
+    const chartPng = html`<a href="#">Download chart (PNG)</a>`;
+    const eventFooter = html`<div class="event-footer">
+      ${chartPng}${eventsJson}
+    </div>`;
 
-    summaryWrap.append(summaryTitle, summaryBody, footer);
+    graphWrap.before(eventHead);
+    graphWrap.append(rightBody, eventDetails, eventFooter);
 
-    // initial sizes
-    let {
-      widthNow: currentWidth,
-      r,
-      baseMinRow,
-      nodeGap,
-      topOffset,
-    } = computeSizes();
+    // Sizes used by the "Rate over time" chart in the center column.
     const margin = { top: 24, right: 10, bottom: 24, left: 20 };
-
-    let width = graphWrap.clientWidth;
-    let laneX = margin.left + r;
-
+    const baseMinRow = (graphWrap.clientWidth || 480) < 640 ? 50 : 100;
     const isMobile = window.matchMedia('(max-width: 768px)').matches;
-    const VISIBLE_ROWS = isMobile ? 2 : 5;
 
-    function computeSizes() {
-      const widthNow = Math.max(280, graphWrap.clientWidth || width || 480);
-      const compact = widthNow < 640;
-      const computedR = Math.round(
-        compact
-          ? Math.max(24, Math.min(44, widthNow * 0.11))
-          : Math.max(40, Math.min(140, widthNow * 0.15)),
-      );
-      const computedBaseMinRow = compact
-        ? Math.max(50, Math.round(1.6 * computedR))
-        : Math.max(80, Math.round(0.9 * computedR + 40));
-      const computedNodeGap = compact
-        ? Math.max(14, Math.round(computedR * 0.35))
-        : Math.max(24, Math.round(computedR * 0.8));
-      const computedTopOffset = compact ? computedR + 8 : computedR * 0.6 + 40;
-      return {
-        widthNow,
-        r: computedR,
-        baseMinRow: computedBaseMinRow,
-        nodeGap: computedNodeGap,
-        topOffset: computedTopOffset,
-      };
+    // Styling for the selected-event chart.
+    // Impact level as a four-bar meter (filled bars = level).
+    const meter = (q) =>
+      html`<span class="sev-meter level-${q}" aria-hidden="true"
+        ><i></i><i></i><i></i><i></i
+      ></span>`;
+
+    const CHART = {
+      line: 'var(--cp-series)',
+      bandOpacity: 0.14,
+      height: 300,
+    };
+    // Event list (left column): one card per event.
+    const impactLabels = ['Low', 'Moderate', 'High', 'Severe'];
+    const fmtShort = d3.utcFormat('%b %-d');
+    const fmtLong = d3.utcFormat('%b %-d, %Y');
+
+    function friendlyRange(d) {
+      const s = d.startDate || d.date;
+      const e = d.endDate || s;
+      if (!s) return d.dateLabel;
+      if (+s === +e) return fmtLong(s);
+      if (
+        s.getUTCFullYear() === e.getUTCFullYear() &&
+        s.getUTCMonth() === e.getUTCMonth()
+      )
+        return `${fmtShort(s)} – ${e.getUTCDate()}, ${e.getUTCFullYear()}`;
+      if (s.getUTCFullYear() === e.getUTCFullYear())
+        return `${fmtShort(s)} – ${fmtLong(e)}`;
+      return `${fmtLong(s)} – ${fmtLong(e)}`;
     }
 
-    let height = graphWrap.clientHeight || 600;
+    // Each restriction type keeps one colour everywhere. Red is left out
+    // on purpose: it means severity.
+    const TYPE_COLORS = {
+      filtering: '#2563eb',
+      shutdown: '#7c3aed',
+      geoblocking: '#0891b2',
+      throttling: '#b45309',
+      other: '#64748b',
+    };
+    const TYPE_FALLBACK = [
+      '#4d7c0f',
+      '#be185d',
+      '#0f766e',
+      '#9333ea',
+      '#a16207',
+    ];
+    function typeColor(category) {
+      const key = readable(category).toLowerCase();
+      if (TYPE_COLORS[key]) return TYPE_COLORS[key];
+      let h = 0;
+      for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+      return TYPE_FALLBACK[h % TYPE_FALLBACK.length];
+    }
+    const typePill = (category) =>
+      html`<span class="event-type" style=${{ '--type': typeColor(category) }}
+        >${capitalize(category)}</span
+      >`;
 
-    const svg = d3
-      .create('svg')
-      .attr('viewBox', `0 0 ${width} ${height}`)
-      .attr('preserveAspectRatio', 'xMinYMin meet')
-      .style('height', `${height}px`);
+    // Label fields arrive as codes such as "noncompliance_with_court_order":
+    // show them as words, capitalised ("Noncompliance with court order").
+    const readable = (v) =>
+      String(v ?? '')
+        .replace(/_+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const capitalize = (v) => {
+      const text = readable(v);
+      return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
+    };
 
-    const g = svg.append('g');
-
-    const node = g
-      .selectAll('.node')
-      .data(countryEvents.map((d, i) => ({ ...d, i })))
-      .join('g')
-      .attr('class', 'node')
-      .attr('transform', () => `translate(${laneX}, ${margin.top + r})`);
-    node
-      .append('rect')
-      .attr('class', 'event-tile')
-      .attr('rx', 8) // Rounded corners
-      .attr('ry', 8)
-      .attr('fill', 'transparent');
-
-    const impactColors = ['#f7f7f7', '#fddbc7', '#f4a582', '#d6604d'];
-    function getContrastColor(color) {
-      const rgb = d3.color(color);
-      if (!rgb) return '#000';
-      const luminance = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
-      return luminance < 140 ? '#fff' : '#000';
+    // Headline for the details pane. Matched reports without a title get
+    // one from their restriction type.
+    function headline(d) {
+      if (!d.matched) return 'Spike in VPN Searches';
+      if (d.eventTitle) return d.eventTitle;
+      const type = String(d.category ?? '').trim();
+      return type && type.toLowerCase() !== 'other'
+        ? `Reported ${titleCase(readable(type))}`
+        : 'Reported Event';
     }
 
-    node
-      .append('circle')
-      .attr('r', r)
-      .attr('fill', (d) => impactColors[d.impactQuartile ?? 0])
-      .attr('stroke', '#444')
-      .attr('stroke-width', 1.5);
+    // Card text for a matched report without a title: the start of its
+    // description, else its cause.
+    function cardSummary(d) {
+      const text = String(d.description || '').trim();
+      if (text) return text.split(/(?<=[.!?])\s/)[0];
+      if (d.cause) return capitalize(d.cause);
+      return 'Matched to a report';
+    }
 
-    node
-      .append('text')
-      .attr('text-anchor', 'middle')
-      .attr('dy', '-0.25em')
-      .style('font-size', `${Math.round(r * 0.35)}px`)
-      .text((d) => d.code)
-      .attr('fill', (d) =>
-        getContrastColor(impactColors[d.impactQuartile ?? 0]),
+    const stopPin = (event) => event.stopPropagation();
+
+    function hostOf(url) {
+      try {
+        return new URL(url).hostname.replace(/^www\./, '');
+      } catch {
+        return '';
+      }
+    }
+
+    function renderSummary(d) {
+      const q = d.impactQuartile ?? 0;
+      const services = d.affectedServices ?? [];
+      const sources = (d.sources ?? []).filter((x) => x && (x.name || x.url));
+
+      const titleEl = html`<h3 class="event-head-title">${headline(d)}</h3>`;
+      const info = html`<button
+        type="button"
+        class="impact-info"
+        aria-label="About the impact level"
+        data-tip=${`The impact score reflects how high and how long VPN searches surged. The level compares this event with others in ${name}.`}
+      >
+        i
+      </button>`;
+      info.onclick = () => info.classList.toggle('open');
+      info.onblur = () => info.classList.remove('open');
+      eventHead.replaceChildren(
+        html`<div class="eh-row">
+          <div class="eh-main">
+            ${titleEl}
+            <div class="eh-date">
+              ${name}, ${friendlyRange(d)}
+              ${d.matched
+                ? ''
+                : html`<span class="eh-status"
+                    >Not yet matched to a report</span
+                  >`}
+            </div>
+          </div>
+          <span class="impact-chip level-${q}">
+            <span class="sev-pill">${meter(q)} ${impactLabels[q]} impact</span>
+            ${info}
+          </span>
+        </div>`,
       );
-
-    // Impact Score
-    node
-      .append('text')
-      .attr('text-anchor', 'middle')
-      .attr('dy', '1.2em')
-      .style('font-size', `${Math.round(r * 0.35)}px`)
-      .attr('font-weight', 700)
-      .text((d) => d.title)
-      .attr('fill', (d) =>
-        getContrastColor(impactColors[d.impactQuartile ?? 0]),
-      );
-
-    node
-      .on('mouseenter', function () {
-        const tile = d3.select(this).select('.event-tile');
-        tile
-          .transition()
-          .duration(120)
-          .attr('stroke', 'rgba(30,144,255,0.4)')
-          .attr('fill', 'rgba(30,144,255,0.05)');
-      })
-      .on('mouseleave', function () {
-        const self = d3.select(this);
-        const tile = self.select('.event-tile');
-        if (!self.classed('active')) {
-          tile
-            .transition()
-            .duration(120)
-            .attr('stroke', 'transparent')
-            .attr('fill', 'transparent');
-        }
-      })
-      .on('click', function (event, d) {
-        const self = d3.select(this);
-        const isActive = self.classed('active');
-        g.selectAll('.node')
-          .classed('active', false)
-          .select('circle')
-          .attr('stroke', '#444')
-          .attr('stroke-width', 1.5);
-        if (!isActive) {
-          self
-            .classed('active', true)
-            .select('circle')
-            .attr('stroke', '#17827B')
-            .attr('stroke-width', 5);
-          self
-            .select('.event-tile')
-            .attr('stroke', '#17827B')
-            .attr('fill', '#17827B');
-        }
-        renderRight(d);
-        const summaryBody = document.getElementById('summary-body');
-        if (summaryBody) {
-          const impactLabels = ['Low', 'Moderate', 'High', 'Severe'];
-          const impactLevel = impactLabels[d.impactQuartile ?? 0];
-          const impactScore = d.title || '—';
-          summaryBody.replaceChildren();
-          const fields = [
-            ['Date', d.dateLabel],
-            ['Impact score', impactScore],
-            ['Level', impactLevel],
-            ['Title', d.eventTitle],
-            ['Context', d.description],
-            ['Category', d.category],
-            ['Cause', d.cause],
-            ['Government justification', d.justification],
-            ['Affected services', d.affectedServices?.join(', ')],
-          ];
-          for (const [label, value] of fields) {
-            if (value)
-              summaryBody.append(
-                html`<div><strong>${label}: </strong>${value}</div>`,
-              );
-          }
-          for (const source of d.sources ?? []) {
-            const { name, url } = source;
-            const label = name || url;
-            if (!label) continue;
-            if (typeof url === 'string' && /^https?:\/\/\S+$/i.test(url)) {
-              summaryBody.append(
-                html`<div>
-                  <a href=${url} target="_blank" rel="noopener noreferrer"
-                    >${label}</a
-                  >
-                </div>`,
-              );
-            } else {
-              summaryBody.append(html`<div>${label}</div>`);
-            }
-          }
-        }
-        updateEventUrl(d);
+      eventHead.className = `event-head level-${q}`;
+      const sourceLinks = sources.map(({ name, url }) => {
+        const label = name || hostOf(url) || url;
+        const linkable =
+          typeof url === 'string' && /^https?:\/\/\S+$/i.test(url);
+        return linkable
+          ? html`<a
+              href=${url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title=${hostOf(url)}
+              >${label}<span aria-hidden="true"> ↗</span></a
+            >`
+          : html`<span>${label}</span>`;
       });
 
-    let labelDx = r + 12;
-    let labelWidth = 0;
+      const facts = [
+        ['Impact score', d.title],
+        ['Restriction', d.category ? typePill(d.category) : null],
+        ['Cause', capitalize(d.cause)],
+        ['Justification', capitalize(d.justification)],
+        ['Services', services.map(readable).join(', ')],
+        [
+          'Sources',
+          sourceLinks.length
+            ? html`<span class="event-source-list">${sourceLinks}</span>`
+            : null,
+        ],
+      ].filter(([, v]) => v);
 
-    function computeLabelWidth() {
-      const el = svg.node();
-      const rectW = el.getBoundingClientRect().width;
-      const svgPx = rectW || el.clientWidth || width;
-      labelWidth = Math.max(380, svgPx - (laneX + labelDx) - margin.right);
-      g.selectAll('foreignObject').attr('width', labelWidth);
-      g.selectAll('.event-tile').attr('width', labelDx + labelWidth + 24);
+      // On phones a long description is clamped to a few lines, so the
+      // facts stay in view; "Show more" opens the rest.
+      const context = d.description
+        ? html`<p class="event-context">${d.description}</p>`
+        : null;
+      const moreButton = context
+        ? html`<button
+            type="button"
+            class="story-toggle"
+            aria-expanded="false"
+            hidden
+          >
+            Show more
+          </button>`
+        : null;
+      const story = [context, moreButton].filter(Boolean);
+
+      // Several sentences of context sit beside the table, not above it.
+      eventDetails.classList.toggle(
+        'split',
+        facts.length > 0 && (d.description ?? '').length > 160,
+      );
+      eventDetails.replaceChildren(
+        ...(story.length || facts.length
+          ? [
+              story.length
+                ? html`<div class="event-story">${story}</div>`
+                : null,
+              facts.length
+                ? html`<dl class="event-facts">
+                    ${facts.map(
+                      ([label, value]) =>
+                        html`<div class="event-fact">
+                          <dt>${label}</dt>
+                          <dd>${value}</dd>
+                        </div>`,
+                    )}
+                  </dl>`
+                : null,
+            ].filter(Boolean)
+          : []),
+      );
+
+      storyObserver?.disconnect();
+      if (context) {
+        const wrap = context.parentElement;
+        moreButton.addEventListener('click', () => {
+          const open = wrap.classList.toggle('expanded');
+          moreButton.textContent = open ? 'Show less' : 'Show more';
+          moreButton.setAttribute('aria-expanded', String(open));
+        });
+        const check = () => {
+          if (wrap.classList.contains('expanded')) return;
+          moreButton.hidden = context.scrollHeight <= context.clientHeight + 1;
+        };
+        storyObserver = new ResizeObserver(check);
+        storyObserver.observe(context);
+      }
     }
 
-    const label = node
-      .append('g')
-      .attr('transform', `translate(${labelDx}, 0)`);
-    label
-      .append('line')
-      .attr('x1', -8)
-      .attr('x2', 0)
-      .attr('y1', 0)
-      .attr('y2', 0)
-      .attr('stroke', '#333');
-    label
-      .append('text')
-      .attr('font-weight', 500)
-      .attr('y', r * 0.1)
-      .attr('fill', '#333')
-      .text((d) => `${d.dateLabel}`)
-      .style('font-size', `${Math.round(r * 0.35)}px`);
+    const list = html`<ol class="event-list"></ol>`;
+    const cards = countryEvents.map((d, i) => {
+      const q = d.impactQuartile ?? 0;
+      const card = html`<li
+        class="node event-row level-${q}"
+        tabindex="0"
+        role="button"
+        aria-label=${`${impactLabels[q]} impact event, ${friendlyRange(d)}`}
+      >
+        <div class="event-row-meta">
+          <span class="event-level"
+            >${meter(q)}${impactLabels[q]}<span
+              class="event-score"
+              title="Impact score"
+              >${d.title}</span
+            ></span
+          >
+          ${d.matched && d.category ? typePill(d.category) : ''}
+        </div>
+        <div class="event-dates">${friendlyRange(d)}</div>
+        ${!d.matched
+          ? html`<div class="event-title unlabeled">No matching report</div>`
+          : d.eventTitle
+            ? html`<div class="event-title">${d.eventTitle}</div>`
+            : html`<div class="event-title untitled">${cardSummary(d)}</div>`}
+      </li>`;
+      card.__data__ = { ...d, i };
+      return card;
+    });
+    // Month headings between groups of events, newest first.
+    const fmtMonth = d3.utcFormat('%B %Y');
+    let lastMonth = null;
+    for (const card of cards) {
+      const d = card.__data__;
+      const month = fmtMonth(d.startDate || d.date);
+      if (month !== lastMonth) {
+        list.append(
+          html`<li class="event-month" aria-hidden="true">${month}</li>`,
+        );
+        lastMonth = month;
+      }
+      list.append(card);
+    }
 
-    const fo = node
-      .append('foreignObject')
-      .attr('x', labelDx)
-      .attr('y', r * 0.1)
-      .attr('width', (d) => d.tileWidth)
-      .attr('height', 10);
-
+    for (const card of cards) {
+      const d = card.__data__;
+      card.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          card.click();
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          // Move through the list and open each event as you go.
+          event.preventDefault();
+          const i = cards.indexOf(card) + (event.key === 'ArrowDown' ? 1 : -1);
+          const next = cards[i];
+          if (!next) return;
+          next.focus({ preventScroll: true });
+          revealInList(next);
+          if (!next.classList.contains('active')) next.click();
+        }
+      });
+      card.addEventListener('click', () => {
+        revealInList(card);
+        const wasActive = card.classList.contains('active');
+        for (const c of cards) {
+          c.classList.remove('active');
+          c.removeAttribute('aria-current');
+        }
+        if (!wasActive) {
+          card.classList.add('active');
+          card.setAttribute('aria-current', 'true');
+        }
+        renderRight(d);
+        renderSummary(d);
+        updateEventUrl(d);
+      });
+    }
     function renderRight(selectedEvent = null) {
       const fmtYMD = d3.utcFormat('%Y.%m.%d');
-      const titleEl = graphWrap.querySelector('.right-title');
       const bodyEl = graphWrap.querySelector('.right-body');
       const mobileExtra = window.matchMedia('(max-width: 768px)').matches
         ? 120
         : 0;
 
-      titleEl.textContent = selectedEvent
-        ? selectedEvent.dateLabel
-        : 'Rate over time';
       bodyEl.innerHTML = '';
 
       const seriesnew = deps.seriesForSelectedCountry;
@@ -405,113 +513,218 @@ export function createDetailOpener(deps) {
           );
         });
       }
-      if (!selectedEvent) {
-        const yMax = d3.max(seriesFiltered, (d) => d.rate);
-        const chart = resize((chartWidth) =>
-          Plot.plot({
-            width: chartWidth,
-            height:
-              margin.top +
-              margin.bottom +
-              baseMinRow +
-              PX_PADDING +
-              mobileExtra +
-              9,
-            y: { grid: true, label: '', domain: [0, yMax] },
-            marks: [
-              Plot.lineY(seriesFiltered, {
-                x: 'date',
-                y: 'rate',
-                curve: 'step',
-                tip: true,
-                title: (d) =>
-                  `Date: ${fmtYMD(d.date)}\n` +
-                  `Value: ${d.rate != null ? d.rate.toFixed(2) : 'N/A'}`,
-              }),
-            ],
-          }),
+      const height = selectedEvent
+        ? isMobile
+          ? 230
+          : CHART.height
+        : margin.top +
+          margin.bottom +
+          baseMinRow +
+          9 +
+          PX_PADDING +
+          mobileExtra;
+
+      let series = seriesFiltered;
+      let x0, x1, s, e;
+      if (selectedEvent) {
+        s = selectedEvent.startDate || selectedEvent.date;
+        e =
+          selectedEvent.endDate ||
+          selectedEvent.startDate ||
+          selectedEvent.date;
+        // A month of lead-up, two weeks after (as far as the data goes).
+        const [first, last] = d3.extent(seriesFiltered, (d) => d.date);
+        x0 = new Date(Math.max(s.getTime() - 30 * DAY, Math.min(+first, +s)));
+        x1 = new Date(
+          Math.min(e.getTime() + 14 * DAY, Math.max(+last, e.getTime() + DAY)),
         );
-        bodyEl.append(chart);
-        return;
+        const slice = seriesFiltered.filter(
+          (d) => d.date >= x0 && d.date <= x1,
+        );
+        if (slice.length) series = slice;
       }
 
-      const s = selectedEvent.startDate || selectedEvent.date;
-      const e =
-        selectedEvent.endDate || selectedEvent.startDate || selectedEvent.date;
-      const x0 = new Date(s.getTime() - 60 * DAY);
-      const x1 = new Date(e.getTime() + 1 * DAY);
-      const slice = seriesFiltered.filter((d) => d.date >= x0 && d.date <= x1);
+      const yMax = d3.max(series, (d) => d.rate) || 1;
+      const yTop = yMax * 1.06;
+      const marks = [];
 
-      const series = slice.length ? slice : seriesFiltered;
+      // Other detected events inside the window: faint, clickable bands.
+      const others = selectedEvent
+        ? countryEvents.filter((o) => {
+            if (o.__matchKey === selectedEvent.__matchKey) return false;
+            const os = o.startDate || o.date;
+            const oe = new Date(+(o.endDate || os) + DAY);
+            return os && oe > x0 && os < x1;
+          })
+        : [];
+      const otherAt = (date) =>
+        others.find((o) => {
+          const os = o.startDate || o.date;
+          return date >= os && date < new Date(+(o.endDate || os) + DAY);
+        });
+      if (others.length)
+        marks.push(
+          Plot.rectY(others, {
+            x1: (o) => (o.startDate < x0 ? x0 : o.startDate),
+            x2: (o) => {
+              const end = new Date(+(o.endDate || o.startDate) + DAY);
+              return end > x1 ? x1 : end;
+            },
+            y1: 0,
+            y2: yTop,
+            fill: 'currentColor',
+            fillOpacity: 0.05,
+          }),
+        );
 
-      const yMin = d3.min(series, (d) => d.rate);
-      const yMax = d3.max(series, (d) => d.rate);
-      const marks = [
+      if (selectedEvent) {
+        const bandEnd = new Date(+e + DAY);
+        const band = `var(--sev-${selectedEvent.impactQuartile ?? 0})`;
+        marks.push(
+          Plot.rectY([{ s, e: bandEnd }], {
+            x1: 's',
+            x2: 'e',
+            y1: 0,
+            y2: yTop,
+            fill: band,
+            fillOpacity: CHART.bandOpacity,
+          }),
+        );
+      }
+
+      marks.push(
+        Plot.frame({ anchor: 'left', strokeOpacity: 0.3 }),
+        Plot.ruleY([0], { strokeOpacity: 0.3 }),
         Plot.lineY(series, {
           x: 'date',
           y: 'rate',
-          curve: 'step',
-          tip: true,
-          title: (d) =>
-            `Date: ${fmtYMD(d.date)}\n` +
-            `Value: ${d.rate != null ? d.rate.toFixed(2) : 'N/A'}`,
+          stroke: CHART.line,
+          strokeWidth: 2.5,
+          strokeLinejoin: 'round',
+          strokeLinecap: 'round',
         }),
-        Plot.rectY([{ s, e }], {
-          x1: (d) => d.s,
-          x2: (d) => d.e,
-          y1: yMin,
-          y2: yMax,
-          fill: '#ef4444',
-          fillOpacity: 0.15,
-          title: `${selectedEvent.dateLabel}\n${selectedEvent.who || ''}\n${selectedEvent.description || ''}`,
-        }),
-        Plot.ruleX([s], {
-          stroke: '#ef4444',
-          strokeOpacity: 0.9,
-          strokeWidth: 2,
-        }),
-      ];
-      if (+e !== +s)
-        marks.push(
-          Plot.ruleX([e], {
-            stroke: '#ef4444',
-            strokeOpacity: 0.9,
+        Plot.ruleX(
+          series,
+          Plot.pointerX({
+            x: 'date',
+            strokeOpacity: 0.2,
+            strokeDasharray: '3,3',
+          }),
+        ),
+        Plot.dot(
+          series,
+          Plot.pointerX({
+            x: 'date',
+            y: 'rate',
+            r: 4.5,
+            fill: CHART.line,
+            stroke: 'var(--theme-background-alt)',
             strokeWidth: 2,
           }),
-        );
-
+        ),
+      );
+      // Weekly date ticks, or every other week when the chart is narrow.
+      const weekTicks = (w) => d3.utcWeek.every(w < 560 ? 2 : 1);
       const chart = resize((chartWidth) =>
         Plot.plot({
+          className: 'event-chart',
           width: chartWidth,
-          height:
-            margin.top +
-            margin.bottom +
-            VISIBLE_ROWS * 90 +
-            PX_PADDING +
-            mobileExtra,
-          y: { grid: true, label: '', domain: [0, yMax] },
-          x: { domain: [x0, x1], nice: false },
-          marks,
+          height,
+          marginTop: 12,
+          marginLeft: 40,
+          marginRight: 12,
+          marginBottom: 32,
+          style: { fontSize: '13px', overflow: 'visible' },
+          x: {
+            label: null,
+            tickSize: 0,
+            tickPadding: 8,
+            ticks: weekTicks(chartWidth),
+            tickFormat: d3.utcFormat('%b %-d'),
+            ...(selectedEvent ? { domain: [x0, x1] } : {}),
+          },
+          y: {
+            label: null,
+            tickSize: 0,
+            tickPadding: 8,
+            ticks: 3,
+            domain: [0, yTop],
+          },
+          marks: [
+            Plot.gridX({
+              ticks: weekTicks(chartWidth),
+              strokeOpacity: 0.14,
+              strokeDasharray: '3,4',
+            }),
+            ...marks,
+          ],
         }),
       );
 
-      const meta = html`<div class="event-meta download-links"></div>`;
-      bodyEl.append(chart, meta);
+      // Custom tooltip, driven by the pointer marks' "input" events.
+      const fmtTipDay = d3.utcFormat('%b %-d, %Y');
+      const tooltip = html`<div class="chart-tooltip" hidden></div>`;
+      bodyEl.append(chart, tooltip);
+      bodyEl.oninput = (event) => {
+        const svg = event.target.closest?.('svg');
+        const d = svg?.value;
+        if (!svg || !d || typeof svg.scale !== 'function') {
+          tooltip.hidden = true;
+          return;
+        }
+        const other = otherAt(d.date);
+        bodyEl.style.cursor = other ? 'pointer' : '';
+        tooltip.replaceChildren(
+          html`<span class="chart-tooltip-date">${fmtTipDay(d.date)}</span>`,
+          html`<strong>${d.rate != null ? d.rate.toFixed(1) : 'N/A'}</strong>`,
+          other
+            ? html`<span class="chart-tooltip-other">
+                ${impactLabels[other.impactQuartile ?? 0]} event. Click to open
+              </span>`
+            : '',
+        );
+        const box = svg.getBoundingClientRect();
+        const host = bodyEl.getBoundingClientRect();
+        const k = box.width / (+svg.getAttribute('width') || box.width);
+        const px = box.left - host.left + svg.scale('x').apply(d.date) * k;
+        const py = box.top - host.top + svg.scale('y').apply(d.rate) * k;
+        tooltip.hidden = false;
+        const w = tooltip.offsetWidth;
+        const h = tooltip.offsetHeight;
+        tooltip.style.left = `${Math.max(0, Math.min(host.width - w, px - w / 2))}px`;
+        tooltip.style.top = `${Math.max(0, py - h - 12)}px`;
+      };
+      bodyEl.onpointerleave = () => {
+        tooltip.hidden = true;
+        bodyEl.style.cursor = '';
+      };
+      // As in the main chart: don't let Plot pin the pointer on mouse down.
+      bodyEl.addEventListener('pointerdown', stopPin, { capture: true });
+      bodyEl.onclick = (event) => {
+        const svg = event.target.closest?.('svg');
+        const other = svg?.value && otherAt(svg.value.date);
+        if (!other) return;
+        const card = cards.find(
+          (c) => c.__data__.__matchKey === other.__matchKey,
+        );
+        if (!card) return;
+        card.click();
+        revealInList(card, { smooth: true });
+      };
 
       const impactLabels = ['Low', 'Moderate', 'High', 'Severe'];
       const level = impactLabels[selectedEvent.impactQuartile ?? 0];
-      const exportLink = html`<span>Download Chart: <a href="#">PNG</a></span>`;
-      exportLink.querySelector('a').onclick = async (clickEvent) => {
+      chartPng.onclick = async (clickEvent) => {
         clickEvent.preventDefault();
         const svg = bodyEl.querySelector('svg');
         if (!svg) return;
         await exportChartPng({
           chart: svg,
           logoUrl,
-          title: `${name} — ${selectedEvent.dateLabel}`,
+          title: `${name} — ${selectedEvent.matched ? headline(selectedEvent) : selectedEvent.dateLabel}`,
           meta: [
             ['Country', name],
-            ['Date', selectedEvent.dateLabel],
+            ['Date', friendlyRange(selectedEvent)],
             ['Impact score', selectedEvent.title || '—'],
             ['Level', level],
           ],
@@ -522,99 +735,34 @@ export function createDetailOpener(deps) {
           }`,
         });
       };
-      meta.append(exportLink);
     }
 
     renderRight(countryEvents.length ? countryEvents[0] : null);
-    scroller.append(svg.node());
+    scroller.append(list);
 
-    function layoutNodes() {
-      node.each(function (d) {
-        const foEl = d3.select(this).select('foreignObject');
-        const div = d3.select(this).select('.label-html').node();
-        const labelH = Math.ceil(div?.scrollHeight || 0);
-        const rowH = Math.max(baseMinRow, labelH + 50);
-        d.__rowH = rowH;
-        foEl.attr('height', rowH);
-      });
+    // When the list scrolls, fade its bottom edge so a cut-off card reads
+    // as "more below" rather than as clipped.
+    const updateFade = () =>
+      scroller.classList.toggle(
+        'more-below',
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 2,
+      );
+    scroller.addEventListener('scroll', updateFade, { passive: true });
+    new ResizeObserver(updateFade).observe(scroller);
 
-      let yCursor = topOffset;
-      node.each(function (d) {
-        d.__y = yCursor;
-        d3.select(this).attr('transform', `translate(${laneX}, ${d.__y})`);
-        const halfGap = nodeGap / 2;
-        const tileTop = -r - halfGap / 4;
-
-        const tileHeight = 2 * r + halfGap / 2 - 4;
-
-        d3.select(this)
-          .select('.event-tile')
-          .attr('x', -r - 30)
-          .attr('y', tileTop + 2)
-          .attr('width', labelDx + 1.5 * labelWidth)
-          .attr('height', tileHeight);
-        yCursor += d.__rowH + nodeGap;
-      });
-
-      const newBase = yCursor;
-      height = newBase + r * 0.6;
-      svg.attr('viewBox', `0 0 ${width} ${height}`);
-      svg.style('height', 'auto');
-      svg.style('max-height', 'none');
-    }
-
-    function doResizeLayout() {
-      currentWidth = graphWrap.clientWidth || currentWidth;
-      const sizes = computeSizes();
-      r = sizes.r;
-      baseMinRow = sizes.baseMinRow;
-      nodeGap = sizes.nodeGap;
-      topOffset = sizes.topOffset;
-
-      width = graphWrap.clientWidth || width || 800;
-      laneX = margin.left + r;
-
-      svg.attr('viewBox', `0 0 ${width} ${height}`);
-
-      labelDx = r + 12;
-      label.attr('transform', `translate(${labelDx}, 0)`);
-      fo.attr('x', labelDx);
-
-      node.select('circle').attr('r', r);
-      node
-        .selectAll('text')
-        .nodes()
-        .forEach((t) => {
-          d3.select(t).style('font-size', `${Math.round(r * 0.35)}px`);
-        });
-
-      fo.attr('y', r * 0.1);
-      computeLabelWidth();
-
-      requestAnimationFrame(() => {
-        layoutNodes();
-        if (labelWidth <= 220) {
-          computeLabelWidth();
-          requestAnimationFrame(layoutNodes);
-        }
-      });
-    }
-
-    computeLabelWidth();
-    requestAnimationFrame(() => {
-      layoutNodes();
-      if (labelWidth <= 200) {
-        computeLabelWidth();
-        requestAnimationFrame(layoutNodes);
-      }
-    });
-
-    const onResize = () => {
-      doResizeLayout();
+    // Size the list to its cards, but never taller than the chart and
+    // event card beside it; past that it scrolls.
+    const leftCol = container.querySelector('.left-col');
+    const mainCol = container.querySelector('.main-col');
+    const wide = window.matchMedia('(min-width: 901px)');
+    const fitList = () => {
+      leftCol.style.maxHeight = wide.matches
+        ? `${mainCol.getBoundingClientRect().height}px`
+        : '';
     };
-
-    window.removeEventListener('resize', onResize);
-    window.addEventListener('resize', onResize, { passive: true });
+    fitList();
+    new ResizeObserver(fitList).observe(mainCol);
+    wide.addEventListener('change', fitList);
   }
 
   function openDetail(
@@ -673,7 +821,10 @@ export function createDetailOpener(deps) {
           impact: nImpact,
           impactQuartile: q,
           description: d.description || '',
-          eventTitle: d.title,
+          eventTitle: titleCase(d.title),
+          // The API's own flag: matched to a report by date, even when that
+          // report has no title of its own.
+          matched: d.labelMatched ?? Boolean(d.title),
           category: d.category,
           cause: d.cause,
           justification: d.justification,
@@ -716,11 +867,13 @@ export function createDetailOpener(deps) {
       }
 
       if (targetNode) {
-        const scroller = detailSection.querySelector('.events-scroller');
-        if (scroller && typeof targetNode.scrollIntoView === 'function') {
-          targetNode.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
         targetNode.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        // Centre it in the list once the list has its final height.
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            revealInList(targetNode, { center: true }),
+          ),
+        );
       } else {
         const first = detailSection.querySelector('.node');
         if (first)

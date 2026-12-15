@@ -1,10 +1,80 @@
 @import url('observablehq:default.css');
-@import url('observablehq:theme-glacier.css') (prefers-color-scheme: light);
-@import url('observablehq:theme-ocean-floor.css') (prefers-color-scheme: dark);
-@import url('observablehq:theme-alt.css');
+
+/* Light and dark themes (Framework's "glacier" and "ocean-floor" with the
+   "alt" background swap), written out so a manual choice can override the
+   system setting: <html data-theme="light|dark">, set by the navbar toggle. */
+:root {
+  --theme-foreground: #1c3957;
+  --theme-foreground-focus: #d75c48;
+  --theme-background-a: #f4faff;
+  --theme-background-b: color-mix(
+    in srgb,
+    var(--theme-foreground) 4%,
+    var(--theme-background-a)
+  );
+  --theme-mix: var(--theme-background-a);
+  --theme-background: var(--theme-background-b);
+  --theme-background-alt: var(--theme-background-a);
+  --theme-foreground-alt: color-mix(
+    in srgb,
+    var(--theme-foreground) 90%,
+    var(--theme-mix)
+  );
+  --theme-foreground-muted: color-mix(
+    in srgb,
+    var(--theme-foreground) 60%,
+    var(--theme-mix)
+  );
+  --theme-foreground-faint: color-mix(
+    in srgb,
+    var(--theme-foreground) 50%,
+    var(--theme-mix)
+  );
+  --theme-foreground-fainter: color-mix(
+    in srgb,
+    var(--theme-foreground) 30%,
+    var(--theme-mix)
+  );
+  --theme-foreground-faintest: color-mix(
+    in srgb,
+    var(--theme-foreground) 14%,
+    var(--theme-mix)
+  );
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --theme-foreground: #dcdcee;
+    --theme-foreground-focus: #81a9f6;
+    --theme-background-b: #0b0b16;
+    --theme-background-a: color-mix(
+      in srgb,
+      var(--theme-foreground) 4%,
+      var(--theme-background-b)
+    );
+    --theme-mix: var(--theme-background-b);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] {
+  --theme-foreground: #dcdcee;
+  --theme-foreground-focus: #81a9f6;
+  --theme-background-b: #0b0b16;
+  --theme-background-a: color-mix(
+    in srgb,
+    var(--theme-foreground) 4%,
+    var(--theme-background-b)
+  );
+  --theme-mix: var(--theme-background-b);
+  color-scheme: dark;
+}
 
 :root {
-  --font-sans: 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+  --font-sans:
+    'IBM Plex Sans', system-ui, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+  --sans-serif: var(--font-sans);
   --color-text-primary: var(--theme-foreground);
   --color-text-secondary: var(--theme-foreground-muted);
   --color-accent: #1e90ff;

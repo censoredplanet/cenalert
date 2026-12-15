@@ -4,7 +4,33 @@ const SCALE = 2;
 const PAD = 24;
 const LOGO_HEIGHT = 30;
 const FONT =
-  'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+  '"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+
+// An exported PNG is drawn from an SVG image, which cannot use the page's
+// fonts, so the page's font files are embedded into it.
+let exportFonts = [];
+export function setExportFonts(fonts) {
+  exportFonts = fonts;
+}
+
+async function fontFaceRules() {
+  const rules = await Promise.all(
+    exportFonts.map(async ({ family, url, unicodeRange }) => {
+      try {
+        const blob = await (await fetch(url)).blob();
+        const data = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.readAsDataURL(blob);
+        });
+        return `@font-face{font-family:"${family}";src:url(${data}) format("woff2");font-weight:100 700;unicode-range:${unicodeRange};}`;
+      } catch {
+        return '';
+      }
+    }),
+  );
+  return rules.join('');
+}
 
 const LIGHT_THEME = {
   '--theme-foreground': '#1b1e23',
@@ -193,6 +219,12 @@ export async function exportChartPng({
     viewBox: `0 0 ${width} ${height}`,
   });
 
+  const fontCss = await fontFaceRules();
+  if (fontCss) {
+    const style = document.createElementNS(SVG_NS, 'style');
+    style.textContent = fontCss;
+    poster.append(style);
+  }
   poster.append(svgEl('rect', { width, height, fill: background }));
 
   poster.append(
