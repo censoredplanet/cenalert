@@ -10,9 +10,8 @@ use optirustic::core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    label_coverage, labels::required_country_labels, ChebyshevDetector, Detector,
-    DetectorParameters, EnsembleDetector, EnsembleParameters, EventLabel, IsolationForestDetector,
-    LocalOutlierFactorDetector, Observation, OutlierDetectorParameters,
+    label_coverage, labels::required_country_labels, ChebyshevDetector, DetectionResult, Detector,
+    DetectorParameters, EnsembleDetector, EnsembleParameters, EventLabel, Observation,
 };
 
 const ANOMALY_COUNT: &str = "anomaly_count";
@@ -113,7 +112,7 @@ impl Evaluator for EnsembleEvaluator {
     fn evaluate(&self, individual: &Individual) -> Result<EvaluationResult, Box<dyn Error>> {
         let parameters = ensemble_parameters(ensemble_parameter_values(individual)?);
         let result = EnsembleDetector::new(parameters).detect(&self.observations);
-        let counts = ensemble_member_counts(&self.observations, parameters);
+        let counts = ensemble_member_counts(&result);
         ensemble_evaluation_result(&result.anomalies, &self.labels, self.proximity_days, counts)
     }
 }
@@ -309,37 +308,24 @@ pub fn ensemble_parameters(raw_parameters: [f64; 7]) -> EnsembleParameters {
     }
 }
 
-/// Dense anomaly intervals from independent Chebyshev, iForest, and LOF runs,
-/// in that order. Each member uses the candidate's shared parameters and its
-/// own evolving history, including the normal end-of-anomaly rules.
-pub fn ensemble_member_counts(
-    observations: &[Observation],
-    parameters: EnsembleParameters,
-) -> [usize; 3] {
-    let outlier_parameters = |min_score| OutlierDetectorParameters {
-        window: parameters.window,
-        min_score,
-        min_residual_ratio: parameters.min_residual_ratio,
-        efficiency: parameters.efficiency,
-    };
-    let chebyshev = ChebyshevDetector::new(DetectorParameters {
-        window: parameters.window,
-        z: parameters.chebyshev_z,
-        k: parameters.chebyshev_k,
-        min_residual_ratio: parameters.min_residual_ratio,
-        efficiency: parameters.efficiency,
-    })
-    .detect(observations);
-    let isolation_forest =
-        IsolationForestDetector::new(outlier_parameters(parameters.isolation_forest_min_score))
-            .detect(observations);
-    let lof = LocalOutlierFactorDetector::new(outlier_parameters(parameters.lof_min_score))
-        .detect(observations);
-    [chebyshev, isolation_forest, lof].map(|result| dense_interval_count(&result.anomalies))
-}
-
-fn dense_interval_count(anomalies: &[crate::Anomaly]) -> usize {
-    anomalies.iter().filter(|anomaly| !anomaly.sparse).count()
+/// Positive dense-day votes from Chebyshev, iForest, and LOF, respectively.
+/// Includes minority votes and votes during active intervals. Sparse/Croston
+/// days have no ensemble vote and do not contribute to the balance constraint.
+pub fn ensemble_member_counts(result: &DetectionResult) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for vote in result
+        .annotated
+        .iter()
+        .filter_map(|point| point.ensemble_vote.as_ref())
+    {
+        for (count, member) in counts
+            .iter_mut()
+            .zip([&vote.chebyshev, &vote.isolation_forest, &vote.lof])
+        {
+            *count += usize::from(member.voted);
+        }
+    }
+    counts
 }
 
 fn member_imbalance(counts: [usize; 3]) -> usize {
@@ -759,25 +745,26 @@ mod tests {
     }
 
     #[test]
-    fn dense_interval_count_excludes_croston_and_ignores_duration() {
-        let first = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
-        let anomaly = crate::Anomaly {
-            start: first,
-            end: first + chrono::Duration::days(9),
-            peak: first,
-            peak_value: None,
-            score: 3.0,
-            residual: 1.0,
-            impact: 10.0,
-            sparse: false,
-            component_starts: Vec::new(),
-            ensemble_vote: None,
-        };
-        let sparse = crate::Anomaly {
-            sparse: true,
-            ..anomaly.clone()
-        };
-        assert_eq!(dense_interval_count(&[anomaly, sparse]), 1);
+    fn member_counts_include_minority_votes_and_each_dense_day() {
+        let series = observations(&[1.0; 5]);
+        let parameters = ensemble_parameters([30.0, 0.05, 0.05, 4.0, 6.0, 0.6, 1.2]);
+        let mut result = EnsembleDetector::new(parameters).detect(&series);
+        for (point, votes) in result.annotated.iter_mut().zip([
+            Some([false, true, false]),
+            Some([true, true, false]),
+            Some([true, false, true]),
+            Some([true, false, true]),
+            None,
+        ]) {
+            point.ensemble_vote = votes.map(|votes| crate::EnsembleVote {
+                vote_count: votes.iter().filter(|v| **v).count() as u8,
+                required_votes: 2,
+                chebyshev: crate::EnsembleMemberVote::new(f64::from(votes[0]), 1.0),
+                isolation_forest: crate::EnsembleMemberVote::new(f64::from(votes[1]), 1.0),
+                lof: crate::EnsembleMemberVote::new(f64::from(votes[2]), 1.0),
+            });
+        }
+        assert_eq!(ensemble_member_counts(&result), [3, 2, 2]);
     }
 
     #[test]
@@ -812,13 +799,14 @@ mod tests {
     }
 
     #[test]
-    fn member_counts_use_independent_interval_end_conditions() {
+    fn member_counts_reuse_dense_votes_and_exclude_sparse_anomalies() {
         let mut values = vec![10.0; 90];
         values.extend([100.0, 90.0, 80.0, 10.0]);
         let series = observations(&values);
         let parameters = ensemble_parameters([60.0, 0.05, 0.05, 4.0, 6.0, 0.6, 1.2]);
-        let counts = ensemble_member_counts(&series, parameters);
-        assert_eq!(counts, [1, 1, 1]);
+        let result = EnsembleDetector::new(parameters).detect(&series);
+        let counts = ensemble_member_counts(&result);
+        assert!(counts.iter().all(|count| *count > 1));
         let mut sparse_values = vec![0.0; 90];
         sparse_values.extend([100.0, 0.0, 0.0, 90.0, 0.0]);
         let sparse = observations(&sparse_values);
@@ -826,7 +814,10 @@ mod tests {
             .detect(&sparse)
             .anomalies
             .is_empty());
-        assert_eq!(ensemble_member_counts(&sparse, parameters), [0, 0, 0]);
+        assert_eq!(
+            ensemble_member_counts(&EnsembleDetector::new(parameters).detect(&sparse)),
+            [0, 0, 0]
+        );
     }
 
     #[test]
@@ -917,7 +908,9 @@ mod tests {
             assert!((0.6..=1.0).contains(&parameters.isolation_forest_min_score));
             assert!((1.2..=3.0).contains(&parameters.lof_min_score));
             assert_eq!(
-                member_imbalance(ensemble_member_counts(&observations(&values), parameters)),
+                member_imbalance(ensemble_member_counts(
+                    &EnsembleDetector::new(parameters).detect(&observations(&values))
+                )),
                 0
             );
         }

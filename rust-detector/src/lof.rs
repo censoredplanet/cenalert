@@ -85,13 +85,35 @@ pub fn local_outlier_factor_score(window: &[f64], value: f64, capacity: usize) -
 }
 
 fn nearest_neighbors(samples: &[f64], index: usize, count: usize) -> Vec<usize> {
+    let available = samples.len() - 1;
+    if count >= available {
+        return (0..samples.len())
+            .filter(|candidate| *candidate != index)
+            .collect();
+    }
+    if count + 1 == available {
+        // All but the farthest point are neighbors. On equal distances the old
+        // distance/index ordering discards the largest index.
+        let farthest = (0..samples.len())
+            .filter(|candidate| *candidate != index)
+            .max_by(|left, right| {
+                (samples[index] - samples[*left])
+                    .abs()
+                    .total_cmp(&(samples[index] - samples[*right]).abs())
+                    .then_with(|| left.cmp(right))
+            })
+            .unwrap();
+        return (0..samples.len())
+            .filter(|candidate| *candidate != index && *candidate != farthest)
+            .collect();
+    }
     let mut distances: Vec<(usize, f64)> = samples
         .iter()
         .enumerate()
         .filter(|(candidate, _)| *candidate != index)
         .map(|(candidate, value)| (candidate, (samples[index] - value).abs()))
         .collect();
-    distances.sort_by(|left, right| {
+    distances.select_nth_unstable_by(count, |left, right| {
         left.1
             .total_cmp(&right.1)
             .then_with(|| left.0.cmp(&right.0))
@@ -248,6 +270,32 @@ fn approximately_equal(left: f64, right: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbor_selection_matches_distance_sort_with_ties() {
+        for samples in [
+            vec![1.0, 1.0, 1.0, 1.0],
+            vec![1.0, 3.0, 5.0, 3.0, 1.0],
+            (0..60).map(|i| ((i * 17) % 23) as f64).collect(),
+        ] {
+            for index in 0..samples.len() {
+                for count in 0..samples.len() {
+                    let mut expected: Vec<_> = (0..samples.len()).filter(|i| *i != index).collect();
+                    expected.sort_by(|a, b| {
+                        (samples[index] - samples[*a])
+                            .abs()
+                            .total_cmp(&(samples[index] - samples[*b]).abs())
+                            .then_with(|| a.cmp(b))
+                    });
+                    expected.truncate(count);
+                    expected.sort_unstable();
+                    let mut actual = nearest_neighbors(&samples, index, count);
+                    actual.sort_unstable();
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn assigns_one_to_values_not_above_the_window_mean() {

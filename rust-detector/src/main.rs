@@ -566,7 +566,7 @@ fn run_tuning(arguments: TuneArgs) -> Result<(), Box<dyn Error>> {
         }
         TuningAlgorithm::Ensemble => {
             let result = tune_ensemble(&observations, config)?;
-            eprintln!("ensemble feasibility requires each member to produce at most half of all independent dense anomaly intervals");
+            eprintln!("ensemble feasibility requires each member to contribute at most half of all positive dense-day votes");
             serde_json::to_writer_pretty(
                 BufWriter::new(File::create(arguments.output)?),
                 &result.solutions,
