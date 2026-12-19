@@ -5,9 +5,13 @@ import argparse
 import csv
 import fcntl
 import json
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+MAX_ATTEMPTS = 3
+
 
 def save(path, value):
     temporary = path.with_suffix(".tmp")
@@ -49,7 +53,7 @@ def collect(args):
     if args.plan:
         print(json.dumps({"countries": args.countries, "hours": 24, "timezone": "UTC"}))
         return 0
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
 
     args.output_root.mkdir(parents=True, exist_ok=True)
     with (args.output_root / ".collect.lock").open("a") as lock:
@@ -71,12 +75,15 @@ def collect(args):
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             context = browser.new_context(locale="en-US", timezone_id="UTC", accept_downloads=True)
-            for country in args.countries:
+            pending_countries = deque((country, 1) for country in args.countries)
+            while pending_countries:
+                country, attempt = pending_countries.popleft()
                 if manifest["responses"].get(country, {}).get("status") == "complete":
                     print(f"{country}: already collected", flush=True)
                     continue
                 url = f"https://trends.google.com/trending?geo={country}&hours=24&hl=en-US"
-                record = {"requested_at_utc": datetime.now(timezone.utc).isoformat(), "url": url}
+                record = {"requested_at_utc": datetime.now(timezone.utc).isoformat(),
+                          "url": url, "attempts": attempt}
                 page = context.new_page()
                 page.set_default_timeout(30000)
                 try:
@@ -101,6 +108,9 @@ def collect(args):
                                   export_filename=download.suggested_filename)
                 except Exception as error:
                     record.update(status="failed", error=f"{type(error).__name__}: {error}")
+                    if isinstance(error, PlaywrightTimeout) and attempt < MAX_ATTEMPTS:
+                        pending_countries.append((country, attempt + 1))
+                        record["status"] = "retrying"
                 finally:
                     page.close()
                 record["finished_at_utc"] = datetime.now(timezone.utc).isoformat()

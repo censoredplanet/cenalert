@@ -63,7 +63,7 @@ Omit `--countries` to collect the 57 monitored countries listed in
 [collection code](https://github.com/aurman21/googletrendarchive), with no API key.
 It saves the original six fields (trend, volume bucket, start/end, related queries,
 Explore link) and a collection manifest under `YYYY-MM-DD/`, using UTC.
-Successful exports are skipped on rerun; failed countries can be retried.
+Timeouts are retried twice after the other countries. Reruns skip successful exports.
 Run once before enabling the daily entry in `deploy/collection.crontab`.
 
 ## Daily updates
