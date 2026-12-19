@@ -49,78 +49,43 @@ pub fn isolation_forest_score(window: &[f64], value: f64) -> f64 {
         return 0.5;
     }
 
+    samples.sort_unstable_by(f64::total_cmp);
     let mut total_depth = 0.0;
     for tree in 0..TREE_COUNT {
         let mut random = Xoshiro256PlusPlus::seeded(RANDOM_SEED + tree);
-        let indices: Vec<usize> = (0..samples.len()).collect();
-        let root = build_tree(&samples, &indices, 0, maximum_depth, &mut random);
-        total_depth += root.depth(value);
+        total_depth += isolation_depth(&samples, value, 0, maximum_depth, &mut random);
     }
     2.0_f64.powf(-total_depth / (TREE_COUNT as f64 * expected_depth))
 }
 
-enum IsolationTree {
-    Leaf(f64),
-    Split {
-        point: f64,
-        left: Box<IsolationTree>,
-        right: Box<IsolationTree>,
-    },
-}
-
-impl IsolationTree {
-    fn depth(&self, value: f64) -> f64 {
-        match self {
-            Self::Leaf(depth) => *depth,
-            Self::Split { point, left, right } => {
-                if value <= *point {
-                    left.depth(value)
-                } else {
-                    right.depth(value)
-                }
-            }
-        }
-    }
-}
-
-fn build_tree(
-    samples: &[f64],
-    indices: &[usize],
+fn isolation_depth(
+    sorted: &[f64],
+    value: f64,
     depth: usize,
     maximum_depth: usize,
     random: &mut Xoshiro256PlusPlus,
-) -> IsolationTree {
-    if indices.len() <= 2 || depth >= maximum_depth {
-        return IsolationTree::Leaf(depth as f64 + expected_average_depth(indices.len()));
+) -> f64 {
+    if sorted.len() <= 2 || depth >= maximum_depth {
+        return depth as f64 + expected_average_depth(sorted.len());
     }
 
-    // isotree draws once for its split-strategy choice even when all strategy
-    // probabilities are zero, then draws the numeric split point.
+    // isotree draws the split strategy even for constant samples.
     random.unit_interval();
-    let (minimum, maximum) = indices.iter().map(|index| samples[*index]).fold(
-        (f64::INFINITY, f64::NEG_INFINITY),
-        |(minimum, maximum), value| (minimum.min(value), maximum.max(value)),
-    );
+    let minimum = sorted[0];
+    let maximum = sorted[sorted.len() - 1];
     if minimum >= maximum {
-        return IsolationTree::Leaf(depth as f64 + expected_average_depth(indices.len()));
+        return depth as f64 + expected_average_depth(sorted.len());
     }
     let split = sample_uniform(minimum, maximum, random.unit_interval());
-    let left_indices: Vec<usize> = indices
-        .iter()
-        .copied()
-        .filter(|index| samples[*index] <= split)
-        .collect();
-    let right_indices: Vec<usize> = indices
-        .iter()
-        .copied()
-        .filter(|index| samples[*index] > split)
-        .collect();
-    let left = build_tree(samples, &left_indices, depth + 1, maximum_depth, random);
-    let right = build_tree(samples, &right_indices, depth + 1, maximum_depth, random);
-    IsolationTree::Split {
-        point: split,
-        left: Box::new(left),
-        right: Box::new(right),
+    let (left, right) = sorted.split_at(sorted.partition_point(|x| *x <= split));
+
+    // The seeded tree consumes all left-subtree draws before a right turn.
+    // A left turn needs no draws from the right subtree.
+    let left_depth = isolation_depth(left, value, depth + 1, maximum_depth, random);
+    if value <= split {
+        left_depth
+    } else {
+        isolation_depth(right, value, depth + 1, maximum_depth, random)
     }
 }
 
